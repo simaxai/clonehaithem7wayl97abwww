@@ -199,11 +199,13 @@ interface QueuePanelProps {
   onAdd: () => void;
   onRemove: (id: string) => void;
   onClear: () => void;
+  onRun: () => void | Promise<void>;
   onClose: () => void;
   running: boolean;
+  queueRunning: boolean;
 }
 
-export function QueuePanel({ queue, onAdd, onRemove, onClear, onClose, running }: QueuePanelProps) {
+export function QueuePanel({ queue, onAdd, onRemove, onClear, onRun, onClose, running, queueRunning }: QueuePanelProps) {
   const counts = {
     pending: queue.filter((e) => e.status === "pending").length,
     done: queue.filter((e) => e.status === "done").length,
@@ -251,14 +253,21 @@ export function QueuePanel({ queue, onAdd, onRemove, onClear, onClose, running }
         <div className="mt-4 flex gap-2">
           <button
             onClick={onAdd}
-            disabled={running}
+            disabled={running || queueRunning}
             className="rounded bg-copy px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40 hover:bg-copyd"
           >
             + Add current
           </button>
           <button
+            onClick={onRun}
+            disabled={running || queueRunning || queue.length === 0}
+            className="rounded bg-green px-3 py-1.5 text-xs font-semibold text-paper disabled:opacity-40 hover:opacity-90"
+          >
+            {queueRunning ? 'Running...' : 'Run Queue'}
+          </button>
+          <button
             onClick={onClear}
-            disabled={running || queue.length === 0}
+            disabled={running || queueRunning || queue.length === 0}
             className="rounded bg-paper3 px-3 py-1.5 text-xs font-semibold text-toner disabled:opacity-40 hover:bg-paper"
           >
             Clear
