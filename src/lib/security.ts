@@ -327,13 +327,12 @@ export function domainLock(): boolean {
   // Local development
   if (host === "localhost" || host === "127.0.0.1") return true;
 
-  // Production exact domain
-  if (host === "simaxcloner.vercel.app" || host === "www.simaxcloner.vercel.app") return true;
+  // Production domains (simaxclone WITHOUT r, and simaxcloner WITH r)
+  if (host === "simaxclone.vercel.app" || host === "simaxcloner.vercel.app") return true;
 
-  // Allow ONLY vercel preview domains that actually end with .vercel.app
-  // and contain simaxcloner in one of their labels.
+  // Allow vercel preview/branch deploys for this project
   const isVercelPreview =
-    host.endsWith(".vercel.app") && host.split(".").some((label) => label.includes("simaxcloner"));
+    host.endsWith(".vercel.app") && host.split(".").some((label) => label.includes("simaxclon"));
   if (isVercelPreview) return true;
 
   // Block: wipe DOM silently
