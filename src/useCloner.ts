@@ -29,6 +29,19 @@ import {
 export type Status = "idle" | "running" | "done" | "stopped" | "error";
 export type LogFilter = "all" | "ok" | "warn" | "err";
 
+export interface CloneHistoryEntry {
+  id: string;
+  date: string;
+  sourceId: string;
+  destId: string;
+  mode: string;
+  strategy: string;
+  duration: number;
+  summary: { roles: number; channels: number; emojis: number; stickers: number } | null;
+}
+
+const HISTORY_KEY = "simax-x99-history-v1";
+const MAX_HISTORY = 20;
 const DEMO_SRC = "723948571029384756";
 const DEMO_DST = "918472635401928374";
 
@@ -73,8 +86,10 @@ export function useCloner(lang: Lang) {
   } | null>(null);
 
   const [invites, setInvites] = useState<BotInvite[]>([]);
+  const [rollbackSnapshot, setRollbackSnapshot] = useState<GuildSnapshot | null>(null);
   const [logs, setLogs] = useState<LogLine[]>([]);
   const [logFilter, setLogFilter] = useState<LogFilter>("all");
+  const [logSearch, setLogSearch] = useState("");
   const [status, setStatus] = useState<Status>("idle");
   const [phase, setPhase] = useState<Phase>("idle");
   const [progress, setProgress] = useState(0);
@@ -89,6 +104,14 @@ export function useCloner(lang: Lang) {
   const [showDryRun, setShowDryRun] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
   const [queue, setQueue] = useState<QueueEntry[]>([]);
+  const [queueRunning, setQueueRunning] = useState(false);
+  const [history, setHistory] = useState<CloneHistoryEntry[]>(() => {
+    try {
+      const raw = window.localStorage?.getItem(HISTORY_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch { return []; }
+  });
+  const [frozen, setFrozen] = useState(false);
   const [toast, setToast] = useState("");
 
   const idRef = useRef(0);
@@ -96,6 +119,7 @@ export function useCloner(lang: Lang) {
   const startedRef = useRef(0);
   const toastTimer = useRef<number | null>(null);
   const quoteTimer = useRef<number | null>(null);
+  const lastProgressRef = useRef({ pct: 0, t: Date.now() });
 
   const flash = useCallback((msg: string) => {
     setToast(msg);
@@ -134,6 +158,21 @@ export function useCloner(lang: Lang) {
       setDestId((cur) => (cur === DEMO_DST ? "" : cur));
     }
   }, []);
+
+  // Freeze detection: if progress doesn't change for 3 minutes while running, flag it
+  useEffect(() => {
+    if (status !== "running") { setFrozen(false); return; }
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      if (progress !== lastProgressRef.current.pct) {
+        lastProgressRef.current = { pct: progress, t: now };
+        setFrozen(false);
+      } else if (now - lastProgressRef.current.t > 180_000) {
+        setFrozen(true);
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [status, progress]);
 
   useEffect(() => {
     if (status !== "running") return;
@@ -302,7 +341,10 @@ export function useCloner(lang: Lang) {
           if (done !== undefined && total !== undefined) setSteps({ done, total });
         },
         count: setCount,
-        invites: setInvites,
+        invites: (data: any) => {
+          if (Array.isArray(data)) setInvites(data);
+          else if (data && data.guild) setRollbackSnapshot(data);
+        },
       });
 
       if (result) {
@@ -310,12 +352,31 @@ export function useCloner(lang: Lang) {
         setStatus("done");
         setPhase("done");
         setCompletedRuns((n) => n + 1);
+        // Save to history
+        try {
+          const entry: CloneHistoryEntry = {
+            id: Date.now().toString(),
+            date: new Date().toLocaleString(),
+            sourceId: job.sourceId,
+            destId: job.destId,
+            mode: job.mode,
+            strategy: job.strategy,
+            duration: Math.floor((Date.now() - startedRef.current) / 1000),
+            summary: result ? { roles: result.roles, channels: result.channels, emojis: result.emojis, stickers: result.stickers } : null,
+          };
+          setHistory(prev => {
+            const next = [entry, ...prev].slice(0, MAX_HISTORY);
+            try { window.localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* */ }
+            return next;
+          });
+        } catch { /* */ }
       } else if (controller.signal.aborted) {
         setStatus("stopped");
         setPhase("idle");
       } else {
         setStatus("error");
       }
+      return result;
     },
     [push, t],
   );
@@ -495,6 +556,54 @@ export function useCloner(lang: Lang) {
 
   const clearQueue = useCallback(() => setQueue([]), []);
 
+  const runQueue = useCallback(async () => {
+    if (queueRunning || running || queue.length === 0) return;
+    setQueueRunning(true);
+    try {
+      for (const item of queue) {
+        setQueue((prev) => prev.map((q) => (q.id === item.id ? { ...q, status: "running" } : q)));
+        const result = await execute({
+          mode,
+          strategy: item.strategy,
+          speed: item.speed,
+          token: cleanToken(token).value,
+          sourceId: item.sourceId,
+          destId: item.destId,
+          options: item.options,
+          snapshot: null,
+        });
+        const ok = Boolean(result);
+        setQueue((prev) => prev.map((q) => (
+          q.id === item.id
+            ? { ...q, status: ok ? "done" : "failed", error: ok ? undefined : "failed" }
+            : q
+        )));
+        if (!ok) break;
+      }
+    } finally {
+      setQueueRunning(false);
+    }
+  }, [execute, mode, queue, queueRunning, running, token]);
+
+  const rollback = useCallback(async () => {
+    if (!rollbackSnapshot || running) return;
+    const ok = window.confirm(t.rollbackConfirm);
+    if (!ok) return;
+
+    push("sys", t.logRollbackStart);
+    void execute({
+      mode,
+      strategy: "replace",
+      speed: "fast",
+      token: cleanToken(token).value,
+      sourceId: rollbackSnapshot.guild.id,
+      destId: rollbackSnapshot.guild.id,
+      options: DEFAULT_OPTIONS,
+      snapshot: rollbackSnapshot,
+    });
+    setRollbackSnapshot(null);
+  }, [execute, mode, push, rollbackSnapshot, running, t.rollbackConfirm, t.logRollbackStart, token]);
+
   const exportReceipt = useCallback(() => {
     const receipt = {
       app: "SIMAX X99",
@@ -607,6 +716,8 @@ export function useCloner(lang: Lang) {
     logs,
     logFilter,
     setLogFilter,
+    logSearch,
+    setLogSearch,
     status,
     statusLabel,
     phase,
@@ -636,13 +747,19 @@ export function useCloner(lang: Lang) {
     showQueue,
     setShowQueue,
     queue,
+    queueRunning,
     addToQueue,
     removeFromQueue,
     clearQueue,
+    runQueue,
+    rollback,
+    rollbackSnapshot,
+    history,
     invites,
     copyInvites,
     readiness,
     risk,
+    frozen,
     toast,
     flash,
   };
