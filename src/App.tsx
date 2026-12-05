@@ -3,7 +3,7 @@ import { COPY, type Lang } from "./copy";
 import { useCloner } from "./useCloner";
 import { MobileStatus, Rail } from "./components/Rail";
 import { Cloner } from "./components/Cloner";
-import { initFortress, poisonConsole, clipboardGuard, hardenTokenInput } from "./lib/security";
+import { initFortress, poisonConsole, clipboardGuard, hardenTokenInput, domainLock } from "./lib/security";
 
 function Logo({ className = "h-6 w-6" }: { className?: string }) {
   return (
@@ -14,12 +14,15 @@ function Logo({ className = "h-6 w-6" }: { className?: string }) {
 }
 
 export default function App() {
+  const [locked] = useState(() => !domainLock());
   const [lang, setLang] = useState<Lang>(() =>
     typeof navigator !== "undefined" && navigator.language?.startsWith("ar") ? "ar" : "en",
   );
   const t = COPY[lang];
   const ctl = useCloner(lang);
   const fortressRef = useRef(false);
+
+  if (locked) return null; // Renders nothing — blank page on unauthorized domains
 
   // === FORTRESS: arm all 30 guards once on mount ===
   useEffect(() => {
