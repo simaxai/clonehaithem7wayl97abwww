@@ -1,9 +1,9 @@
 @import "tailwindcss";
 
 @theme {
-  --color-paper: #18191c;
-  --color-paper2: #1e1f23;
-  --color-paper3: #2b2d31;
+  --color-paper: #111214;
+  --color-paper2: #18191c;
+  --color-paper3: #232428;
   --color-toner: #dbdee1;
   --color-toner2: #949ba4;
   --color-copy: #5865f2;
@@ -14,18 +14,41 @@
   --color-green: #57f287;
   --color-gold: #fee75c;
 
-  --font-body: "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --font-mono: "Consolas", "Andale Mono WT", "Andale Mono", "Lucida Console", monospace;
+  --font-body: -apple-system, BlinkMacSystemFont, "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", Menlo, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
 }
 
 @layer base {
   html { scroll-behavior: smooth; }
+  * {
+    box-sizing: border-box;
+  }
+
   body {
     margin: 0;
-    background: #18191c;
+    background: #111214;
     color: #dbdee1;
     font-family: var(--font-body);
     overflow-x: hidden;
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* Smooth transitions globally */
+  button, a, input, select, textarea {
+    transition: all 0.12s ease;
+  }
+
+  /* Better scrollbars everywhere */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #232428 #18191c;
   }
   ::selection { background: #5865f2; color: #fff; }
   :focus-visible { outline: 2px solid #5865f2; outline-offset: 2px; }
