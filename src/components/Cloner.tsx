@@ -3,6 +3,8 @@ import type { ClonerCtl } from "../useCloner";
 import { fmt } from "../copy";
 import { LogConsole } from "./Rail";
 import { DryRunPanel, DiffPanel, QueuePanel } from "./Features";
+import { ErrorRecovery, HealthCheck, StatsDashboard, HistoryPanel } from "./StatusPanels";
+import { type GuildSnapshot } from "../lib/cloner";
 import {
   formatUsername,
   permissionLabel,
@@ -41,8 +43,14 @@ export function Cloner({ ctl }: { ctl: ClonerCtl }) {
     error, running, start, stop, status, summary, shareSite, exportReceipt,
     invites, copyInvites, steps, readiness, risk,
     runDryRun, dryRunResult, showDryRun, setShowDryRun,
-    showQueue, setShowQueue, queue, addToQueue, removeFromQueue, clearQueue,
+    showQueue, setShowQueue, queue, queueRunning, addToQueue, removeFromQueue, clearQueue, runQueue,
+    rollback, rollbackSnapshot, history, frozen,
   } = ctl;
+
+  void rollback;
+  void rollbackSnapshot;
+
+  const showTree = running || status === "done";
 
   const estRemaining = steps.total > 0 && steps.done > 0 
     ? Math.round(((ctl.elapsed / steps.done) * (steps.total - steps.done)))
@@ -114,6 +122,22 @@ export function Cloner({ ctl }: { ctl: ClonerCtl }) {
               </button>
             </div>
             {quotesCleaned && <p className="mt-1 text-[10px] text-green">OK {t.tokenQuotesCleaned}</p>}
+            {/* Token strength indicator */}
+            {token && !account && (
+              <div className="mt-1.5 flex items-center gap-1.5">
+                {[...Array(4)].map((_, i) => (
+                  <div key={i} className={`h-1 flex-1 rounded-full transition-colors ${
+                    i === 0 ? (token.length >= 20 ? "bg-green" : "bg-mark") :
+                    i === 1 ? (token.length >= 50 ? "bg-green" : "bg-gold") :
+                    i === 2 ? (token.length >= 60 ? "bg-green" : "bg-paper3") :
+                    (token.includes(".") ? "bg-green" : "bg-paper3")
+                  }`} />
+                ))}
+                <span className="text-[9px] text-taupe">
+                  {token.length < 20 ? "Too short" : token.length < 50 ? "Partial" : token.includes(".") ? "Valid format" : "Check format"}
+                </span>
+              </div>
+            )}
             {account && (
               <div className="mt-2 flex items-center justify-between gap-2 rounded-md bg-green/10 px-3 py-2">
                 <div className="flex items-center gap-2 text-xs font-medium text-green">
@@ -481,8 +505,10 @@ export function Cloner({ ctl }: { ctl: ClonerCtl }) {
           onAdd={addToQueue}
           onRemove={removeFromQueue}
           onClear={clearQueue}
+          onRun={runQueue}
           onClose={() => setShowQueue(false)}
           running={running}
+          queueRunning={queueRunning}
         />
       )}
 
@@ -494,25 +520,85 @@ export function Cloner({ ctl }: { ctl: ClonerCtl }) {
         />
       )}
 
+      {showTree && ctl.inspection?.source && (
+        <section className="feed sheet sheet-blue bg-paper p-5">
+          <div className="mb-3 flex items-center justify-between border-b border-paper3 pb-2">
+            <h3 className="text-sm font-bold uppercase text-toner">{t.treeTitle}</h3>
+            <span className="text-[10px] text-taupe">Real-time sync status</span>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+             <div className="col-span-full">
+               <TreeDisplay snap={ctl.inspection.source} logs={ctl.logs} />
+             </div>
+          </div>
+        </section>
+      )}
+
+      {/* Freeze Warning Banner */}
+      {frozen && running && (
+        <div className="rounded-lg border border-gold/30 bg-gold/10 p-3 flex items-center justify-between gap-3">
+          <div>
+            <span className="text-sm font-bold text-gold">Process may be frozen</span>
+            <p className="text-xs text-gold/80 mt-0.5">No progress detected for 3 minutes. Discord may be rate-limiting heavily.</p>
+          </div>
+          <button onClick={stop} className="shrink-0 rounded-md bg-gold px-3 py-1.5 text-xs font-bold text-paper hover:opacity-90">
+            Force Stop
+          </button>
+        </div>
+      )}
+
+      {/* Stats Dashboard on completion */}
+      {status === "done" && summary && (
+        <StatsDashboard summary={summary} elapsed={ctl.elapsed} />
+      )}
+
+      {/* Error Recovery Panel */}
+      <ErrorRecovery ctl={ctl} />
+
+      {/* Clone History */}
+      <HistoryPanel
+        history={history}
+        onReuse={(e) => {
+          ctl.setSourceId(e.sourceId);
+          ctl.setDestId(e.destId);
+        }}
+      />
+
+      {/* Health Check */}
+      <HealthCheck />
+
       <div className="flex items-center justify-between border-t border-paper3 pt-4 font-mono text-[9px] uppercase tracking-widest text-taupe">
-        <span>© {new Date().getFullYear()} SIMAX X99 — ENGINE v2.6</span>
-        <span className="text-copy">SECURE DIRECT CHANNEL · NO LOGS STORED</span>
+        <span>SIMAX X99 v3.0</span>
+        <span className="text-copy">SECURE DIRECT CHANNEL</span>
       </div>
     </div>
   );
 }
 
 function ConfirmDialog({ ctl }: { ctl: ClonerCtl }) {
-  const { t, confirmOpen, setConfirmOpen, confirm, cleanupTargets, mode, strategy, backupGuild } = ctl;
+  const { t, confirmOpen, setConfirmOpen, confirm, cleanupTargets, mode, strategy, backupGuild, destId, speed } = ctl;
   if (!confirmOpen) return null;
   const isMerge = strategy === "merge";
+  const isUltra = speed === "ultra";
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4">
       <div className="w-full max-w-md rounded-xl bg-paper2 p-6 shadow-2xl">
-        <h3 className="text-lg font-bold text-toner">
-          {isMerge ? t.cleanupTitleMerge : t.cleanupTitle}
-        </h3>
+        <div className="flex items-center gap-2">
+          <h3 className="text-lg font-bold text-toner">
+            {isMerge ? t.cleanupTitleMerge : t.cleanupTitle}
+          </h3>
+          {isUltra && !isMerge && (
+            <span className="rounded bg-mark px-2 py-0.5 text-[10px] font-black uppercase text-white animate-pulse">
+              Ultra Fast
+            </span>
+          )}
+        </div>
+        {!isMerge && mode === "live" && (
+          <div className="mt-2 rounded bg-mark/15 px-3 py-2 text-[11px] text-mark font-semibold">
+            Destination server {destId.slice(-6)} will be completely wiped. This cannot be undone unless you created a JSON backup.
+          </div>
+        )}
         <p className="mt-2 text-sm text-toner2">
           {isMerge ? t.cleanupTextMerge : t.cleanupText}
         </p>
@@ -614,5 +700,29 @@ function UBtn({
     >
       {children}
     </button>
+  );
+}
+
+function TreeDisplay({ snap, logs }: { snap: GuildSnapshot, logs: any[] }) {
+  const cats = snap.channels.filter((c: any) => c.type === 4).sort((a: any, b: any) => (a.position ?? 0) - (b.position ?? 0));
+  const nonCats = snap.channels.filter((c: any) => c.type !== 4).sort((a: any, b: any) => (a.position ?? 0) - (b.position ?? 0));
+  const isCreated = (name: string) => logs.some(l => l.level === "ok" && (l.text.includes(`+ `) || l.text.includes(`v `)) && l.text.includes(name));
+  return (
+    <div className="rounded border border-paper3 bg-paper p-3 font-mono text-[10px] space-y-2 max-h-[300px] overflow-y-auto thin-scroll">
+      {cats.map((cat: any) => (
+        <div key={cat.id}>
+           <div className={`uppercase ${isCreated(cat.name) ? 'text-green font-bold' : 'text-taupe'}`}>
+             {isCreated(cat.name) ? "v" : ">"} {cat.name}
+           </div>
+           <div className="ps-4 space-y-1">
+             {nonCats.filter((c: any) => c.parent_id === cat.id).map((ch: any) => (
+               <div key={ch.id} className={isCreated(ch.name) ? 'text-green font-bold' : 'text-taupe/60'}>
+                 {isCreated(ch.name) ? "v" : "#"} {ch.name}
+               </div>
+             ))}
+           </div>
+        </div>
+      ))}
+    </div>
   );
 }
