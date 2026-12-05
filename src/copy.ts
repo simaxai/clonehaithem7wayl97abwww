@@ -300,6 +300,15 @@ export interface Copy {
   logVerifyMismatch: string;
   logSoundboardStart: string;
   logSoundboardDone: string;
+  logAutoSnapshot: string;
+  logRollbackReady: string;
+  logRollbackStart: string;
+
+  rollbackBtn: string;
+  rollbackTitle: string;
+  rollbackConfirm: string;
+  logSearchPlaceholder: string;
+  treeTitle: string;
 
   tipRoleLimit: string;
   tipChannelLimit: string;
@@ -662,6 +671,15 @@ const en: Copy = {
   logVerifyMismatch: "WARNING: Expected {expected} {type} but found {actual}. Delta: {delta}",
   logSoundboardStart: "Cloning {count} soundboard sound(s)...",
   logSoundboardDone: "Soundboard: {cloned} copied, {failed} failed",
+  logAutoSnapshot: "AUTO-SNAPSHOT: Captured destination state before wipe",
+  logRollbackReady: "ROLLBACK READY: You can restore the pre-clone state if needed",
+  logRollbackStart: "ROLLBACK: Restoring original server structure...",
+
+  rollbackBtn: "Quick Rollback",
+  rollbackTitle: "Restore original state?",
+  rollbackConfirm: "This will wipe the current clone and bring back the server exactly as it was before you started.",
+  logSearchPlaceholder: "Search logs...",
+  treeTitle: "Live Structure Tree",
 
   tipRoleLimit: "Discord allows max 250 roles. SIMAX X99 will prioritize the top 250.",
   tipChannelLimit: "Discord allows max 500 channels. Excess will be ignored.",
@@ -1023,6 +1041,15 @@ const ar: Copy = {
   logVerifyMismatch: "تنبيه: المتوقع {expected} {type} لكن الموجود {actual}. الفرق: {delta}",
   logSoundboardStart: "نسخ {count} صوت من لوحة الأصوات...",
   logSoundboardDone: "لوحة الأصوات: {cloned} منسوخ، {failed} فشل",
+  logAutoSnapshot: "نسخة تلقائية: تم التقاط حالة الوجهة قبل المسح",
+  logRollbackReady: "جاهزية الاستعادة: يمكنك العودة للحالة السابقة إذا أردت",
+  logRollbackStart: "استعادة: جارٍ استرجاع هيكل السيرفر الأصلي...",
+
+  rollbackBtn: "استعادة سريعة",
+  rollbackTitle: "استعادة الحالة الأصلية؟",
+  rollbackConfirm: "هذا سيمسح النسخة الحالية ويعيد السيرفر كما كان قبل بدء العمل بالضبط.",
+  logSearchPlaceholder: "بحث في السجلات...",
+  treeTitle: "شجرة الهيكل الحية",
 
   tipRoleLimit: "يسمح ديسكورد بـ 250 رتبة كحد أقصى. SIMAX X99 سيعطي الأولوية لأهم 250.",
   tipChannelLimit: "يسمح ديسكورد بـ 500 قناة كحد أقصى. سيتم تجاهل الزيادة.",
