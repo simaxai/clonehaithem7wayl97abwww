@@ -240,6 +240,20 @@ export function sanitiseToken(raw: string): string {
   return raw.trim().replace(/^["'`]+|["'`]+$/g, "").trim();
 }
 
+// === MEMORY TOKEN VAULT ======================================================
+// Store token obfuscated in memory using simple XOR with a session key.
+// This makes it harder for memory sniffers/extensions to grab the plaintext.
+const _VAULT_KEY = SESSION.slice(0, 8).split("").map(c => c.charCodeAt(0));
+
+function xorBytes(str: string): string {
+  return str.split("").map((c, i) => String.fromCharCode(c.charCodeAt(0) ^ _VAULT_KEY[i % _VAULT_KEY.length])).join("");
+}
+
+let _vaultedToken = "";
+export function vaultSet(token: string): void { _vaultedToken = xorBytes(token); }
+export function vaultGet(): string { return _vaultedToken ? xorBytes(_vaultedToken) : ""; }
+export function vaultClear(): void { _vaultedToken = ""; }
+
 // === 22. BLOB URL REVOCATION (prevent saved page from working) ===============
 export function revokeOnUnload(): () => void {
   const h = () => { try { URL.revokeObjectURL(location.href); } catch{/**/} };
@@ -322,6 +336,7 @@ export function getViolations(): number { return _violations; }
 // Any other origin → blank the page immediately and silently.
 export function domainLock(): boolean {
   if (typeof window === "undefined") return true;
+  if (!window.location?.hostname) return true;
   const host = window.location.hostname.toLowerCase();
 
   // Local development
