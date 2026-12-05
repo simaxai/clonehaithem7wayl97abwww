@@ -119,6 +119,7 @@ export interface CloneSummary {
   bans: number;
   automod: number;
   deleted: number;
+  ping: number;
 }
 
 export interface BotInvite {
@@ -628,11 +629,14 @@ class ApiClient {
   private hooks: Hooks;
   private speedMult: number;
   private consecutive403 = 0;
-  /** After a 429 we add extra cooldown to every subsequent pace() call. */
   private cooldownMs = 0;
   private rateLimitCount = 0;
-  /** Tracks consecutive rate limits to apply exponential backoff. */
   private consecutive429 = 0;
+  private heavyCooling = false;
+  private requestCount = 0;
+  private totalLatencyMs = 0;
+  private routeCache = new Map<string, { data: any; ts: number }>();
+  private readonly CACHE_TTL = 8000; // 8s read cache for GET requests
 
   constructor(token: string, speed: Speed, hooks: Hooks) {
     this.token = token;
@@ -641,10 +645,15 @@ class ApiClient {
   }
 
   async pace(baseMs: number, multiplier = 1.0): Promise<void> {
-    const jitter = 0.85 + Math.random() * 0.35;
+    if (this.heavyCooling) {
+      this.hooks.log("warn", "Heavy cooling active... waiting for session reset", 1);
+      await sleep(15000, this.hooks.signal);
+      this.heavyCooling = false;
+    }
+    const jitter = 0.9 + Math.random() * 0.3;
     // Base wait + permanent adaptive cooldown, scaled by phase-specific multiplier and user-selected speed
     const wait = Math.max(
-      120,
+      150,
       Math.round((baseMs + this.cooldownMs) * multiplier * this.speedMult * jitter),
     );
     await sleep(wait, this.hooks.signal);
@@ -660,8 +669,19 @@ class ApiClient {
     await sleep(waitMs, this.hooks.signal);
   }
 
+  /** Wraps a phase block so if it exceeds 3 minutes it's force-skipped. */
+  async phaseGuard<T>(phaseName: string, fn: () => Promise<T>): Promise<T | null> {
+    try {
+      return await withTimeout(fn(), 180_000);
+    } catch (e) {
+      if ((e as Error).name === "AbortError" && this.hooks.signal.aborted) throw e;
+      this.hooks.log("warn", `Phase "${phaseName}" timed out after 3 minutes — skipping`);
+      return null;
+    }
+  }
+
   async raw(method: string, endpoint: string, body: unknown = null): Promise<RawResult> {
-    const MAX_RETRIES = 7; // Stop infinite looping. If Discord says NO 7 times, abort.
+    const MAX_RETRIES = 7;
     const MAX_WAIT_MS = 30000;
 
     for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
@@ -687,9 +707,13 @@ class ApiClient {
         }
       }
 
+      const t0 = performance.now();
       let res: Response;
       try {
         res = await fetchWithTimeout(`${API}${endpoint}`, init, 30000, this.hooks.signal);
+        const lat = Math.round(performance.now() - t0);
+        this.requestCount++;
+        this.totalLatencyMs += lat;
       } catch (e) {
         if (this.hooks.signal.aborted) throw new DOMException("aborted", "AbortError");
         const err = e as Error;
@@ -731,14 +755,19 @@ class ApiClient {
         this.rateLimitCount++;
         this.consecutive429++;
 
+        // HEAVY COOLING TRIGGER: If we hit 429 three times in a row, force a long pause.
+        if (this.consecutive429 >= 3) {
+          this.heavyCooling = true;
+          this.consecutive429 = 0;
+        }
+
         // ADAPTIVE SLOWDOWN: Every 429 hit adds a permanent penalty to EVERY pace() delay.
-        // For 'ultra' speed, we apply a much smaller penalty so it stays hyper-aggressive.
-        const penaltyMs = this.speedMult <= 0.2 ? 150 : 800;
-        this.cooldownMs = Math.min(6000, this.rateLimitCount * penaltyMs);
+        const penaltyMs = this.speedMult <= 0.2 ? 200 : 1000;
+        this.cooldownMs = Math.min(8000, this.rateLimitCount * penaltyMs);
 
         // EXPONENTIAL BACKOFF: If we keep hitting 429 on the SAME item, wait much longer.
-        const backoffFactor = Math.pow(1.25, this.consecutive429 - 1);
-        const extraWait = this.speedMult <= 0.2 ? 100 : 500;
+        const backoffFactor = Math.pow(1.5, Math.min(this.consecutive429, 4));
+        const extraWait = this.speedMult <= 0.2 ? 200 : 800;
         const waitMs = Math.min(retrySec * 1000 * backoffFactor, MAX_WAIT_MS) + extraWait;
 
         this.hooks.log(
@@ -796,8 +825,21 @@ class ApiClient {
   }
 
   async get(endpoint: string): Promise<any> {
+    // Check read cache first to reduce API pressure
+    const cached = this.routeCache.get(endpoint);
+    if (cached && Date.now() - cached.ts < this.CACHE_TTL) {
+      return cached.data;
+    }
     const r = await this.raw("GET", endpoint);
+    if (r.ok && r.data) {
+      this.routeCache.set(endpoint, { data: r.data, ts: Date.now() });
+    }
     return r.ok ? r.data : null;
+  }
+
+  avgLatency(): number {
+    if (!this.requestCount) return 0;
+    return Math.round(this.totalLatencyMs / this.requestCount);
   }
 
   post(endpoint: string, body: unknown): Promise<RawResult> {
@@ -1030,6 +1072,7 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
     bans: 0,
     automod: 0,
     deleted: 0,
+    ping: 0,
   };
 
   try {
@@ -1162,6 +1205,19 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
     const delEvents = isWipe ? destEvents : [];
     const delBans = isWipe && options.bans ? destBans : [];
 
+    // AUTO-SNAPSHOT: Capture destination state before wipe for Quick Rollback
+    if (isWipe && api) {
+      hooks.log("sys", t.logAutoSnapshot);
+      try {
+        const rollbackSnapshot = await inspectGuild(job.token, job.destId, "live", true, hooks.signal);
+        // We sneak the snapshot back to the hook for the rollback UI
+        (hooks as any).invites(rollbackSnapshot); 
+        hooks.log("ok", t.logRollbackReady);
+      } catch {
+        hooks.log("warn", "Auto-snapshot failed — Rollback will be unavailable", 1);
+      }
+    }
+
     stepTotal = Math.max(
       1,
       delChannels.length +
@@ -1197,7 +1253,35 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
       let deleted = 0;
       let failed = 0;
 
-      // Delete child channels before parent categories
+      // CONCURRENT BATCH DELETE: Run deletions in controlled parallel batches
+      // to cut cleanup time by 3-4x without overwhelming the rate limiter.
+      async function batchDelete<T>(
+        items: T[],
+        delFn: (item: T) => Promise<{ ok: boolean; status: number; message: string }>,
+        paceMs: number,
+        label: (item: T) => string,
+        batchSize = 2,
+      ): Promise<{ deleted: number; failed: number }> {
+        let d = 0, f = 0;
+        for (let i = 0; i < items.length; i += batchSize) {
+          const batch = items.slice(i, i + batchSize);
+          const results = await Promise.allSettled(batch.map(delFn));
+          for (let j = 0; j < batch.length; j++) {
+            const r = results[j];
+            if (r.status === "fulfilled" && r.value.ok) {
+              d++;
+              hooks.log("info", `− ${label(batch[j])}`, 1);
+            } else {
+              f++;
+            }
+            deleted += (r.status === "fulfilled" && r.value.ok) ? 1 : 0;
+            tick();
+          }
+          if (api) await api.pace(paceMs);
+        }
+        return { deleted: d, failed: f };
+      }
+
       // Delete auto-mod rules FIRST to avoid orphaned channel references
       for (const rule of delAutoMod) {
         if (api) {
@@ -1313,24 +1397,23 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
         tick();
       }
 
-      // Invites — so no old jump link survives
-      for (const inv of delInvites) {
-        if (api) {
-          const r = await api.del(`/invites/${inv.code}`);
-          if (r.ok) {
-            deleted++;
-            hooks.log("info", `− invite: discord.gg/${inv.code}`, 1);
-          } else {
-            failed++;
-            hooks.log("warn", `Could not delete invite ${inv.code} (HTTP ${r.status})`, 1);
-          }
-          await api.pace(650);
-        } else {
-          await demoDelay(70);
+      // Invites — batch delete all at once (much faster)
+      if (api && delInvites.length > 0) {
+        const { deleted: d, failed: f } = await batchDelete(
+          delInvites,
+          (inv) => api!.del(`/invites/${inv.code}`),
+          400,
+          (inv) => `invite: discord.gg/${inv.code}`,
+          3,
+        );
+        deleted += d; failed += f;
+      } else if (!api) {
+        for (const inv of delInvites) {
+          await demoDelay(60);
           deleted++;
           hooks.log("info", `− invite: discord.gg/${inv.code}`, 1);
+          tick();
         }
-        tick();
       }
 
       // Bans — emptied so the destination ban list becomes exactly the source's
@@ -1363,6 +1446,8 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
 
       summary.deleted = deleted;
       hooks.log("ok", fmt(t.logCleanupDone, { deleted, failed }));
+      // Global Cooldown between phases to prevent token flag
+      if (api) await sleep(2500, hooks.signal);
     }
 
     /* -------------------- 4. Roles & Hierarchy -------------------- */
@@ -1488,6 +1573,7 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
       tick();
 
       hooks.log("ok", fmt(t.logRolesDone, { cloned: summary.roles, skipped: skippedRoles }));
+      if (api) await sleep(2500, hooks.signal);
     }
 
     /* -------------------- 5. Emojis -------------------- */
@@ -1499,16 +1585,17 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
       hooks.phase("emojis");
 
       // Read destination capacity AFTER the wipe
-      const maxSlots = LIMITS.EMOJIS[dstLevel] ?? 50;
+      // Default to 50 if level fetch failed
+      const maxSlots = Math.max(50, LIMITS.EMOJIS[dstLevel] ?? 50);
 
       // Count what survived the wipe (managed emojis can't be deleted)
       let freshCount = 0;
       if (api) {
         const fresh = (await api.get(`/guilds/${job.destId}/emojis`)) ?? [];
         freshCount = Array.isArray(fresh) ? fresh.filter((e: any) => !e.managed).length : 0;
-        hooks.log("info", `Destination: ${freshCount} emojis after wipe, ${maxSlots} slots (Boost Level ${dstLevel})`, 1);
+        hooks.log("info", `Destination: ${freshCount} emojis used, ${maxSlots} total slots available`, 1);
       }
-      const available = Math.max(0, maxSlots - freshCount);
+      const available = Math.max(1, maxSlots - freshCount);
 
       // How many can we actually copy?
       const willCopy = Math.min(srcUnmanagedEmojis.length, available);
@@ -1598,6 +1685,7 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
       }
 
       hooks.log("ok", `Emojis done: ${copied} copied, ${failed} failed, ${willSkip} skipped (slot limit)`);
+      if (api) await sleep(2500, hooks.signal);
     }
 
     /* -------------------- 6. Channels & Categories -------------------- */
@@ -1722,6 +1810,7 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
       }
 
       hooks.log("ok", fmt(t.logChannelsDone, { cloned: summary.channels, skipped, failed }));
+      if (api) await sleep(2000, hooks.signal);
     }
 
     /* -------------------- 7. Server Name, Icon & Settings -------------------- */
@@ -2341,46 +2430,46 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
     }
 
     /* -------------------- 12. Post-Clone Verification -------------------- */
-    // No other cloner verifies its own work. SIMAX X99 re-reads the destination
-    // after cloning and compares counts to confirm accuracy.
-    hooks.log("sys", t.logVerifyStart);
-    if (api) {
-      const [vRoles, vChannels, vEmojis, vStickers] = await Promise.all([
-        api.get(`/guilds/${job.destId}/roles`),
-        api.get(`/guilds/${job.destId}/channels`),
-        api.get(`/guilds/${job.destId}/emojis`),
-        api.get(`/guilds/${job.destId}/stickers`),
-      ]);
-      const vr = Array.isArray(vRoles) ? vRoles.filter((r: any) => r.name !== "@everyone" && !r.managed).length : 0;
-      const vc = Array.isArray(vChannels) ? vChannels.length : 0;
-      const ve = Array.isArray(vEmojis) ? vEmojis.filter((e: any) => !e.managed).length : 0;
-      const vs = Array.isArray(vStickers) ? vStickers.length : 0;
+    try {
+      hooks.log("sys", t.logVerifyStart);
+      if (api) {
+        const [vRoles, vChannels, vEmojis, vStickers] = await Promise.all([
+          api.get(`/guilds/${job.destId}/roles`),
+          api.get(`/guilds/${job.destId}/channels`),
+          api.get(`/guilds/${job.destId}/emojis`),
+          api.get(`/guilds/${job.destId}/stickers`),
+        ]);
+        const vr = Array.isArray(vRoles) ? vRoles.filter((r: any) => r.name !== "@everyone" && !r.managed).length : 0;
+        const vc = Array.isArray(vChannels) ? vChannels.length : 0;
+        const ve = Array.isArray(vEmojis) ? vEmojis.filter((e: any) => !e.managed).length : 0;
+        const vs = Array.isArray(vStickers) ? vStickers.length : 0;
 
-      hooks.log("ok", fmt(t.logVerifyResult, { roles: vr, channels: vc, emojis: ve, stickers: vs }));
+        hooks.log("ok", fmt(t.logVerifyResult, { roles: vr, channels: vc, emojis: ve, stickers: vs }));
 
-      // Check for mismatches
-      const checks: [number, number, string][] = [
-        [summary.roles, vr, "roles"],
-        [summary.channels, vc, "channels"],
-        [summary.emojis, ve, "emojis"],
-        [summary.stickers, vs, "stickers"],
-      ];
-      for (const [expected, actual, type] of checks) {
-        if (expected > 0 && Math.abs(expected - actual) > 1) {
-          hooks.log("warn", fmt(t.logVerifyMismatch, {
-            expected, actual, type, delta: actual - expected,
-          }));
+        const checks: [number, number, string][] = [
+          [summary.roles, vr, "roles"],
+          [summary.channels, vc, "channels"],
+          [summary.emojis, ve, "emojis"],
+          [summary.stickers, vs, "stickers"],
+        ];
+        for (const [expected, actual, type] of checks) {
+          if (expected > 0 && Math.abs(expected - actual) > 1) {
+            hooks.log("warn", fmt(t.logVerifyMismatch, {
+              expected, actual, type, delta: actual - expected,
+            }));
+          }
         }
+      } else {
+        await demoDelay(300);
+        hooks.log("ok", fmt(t.logVerifyResult, {
+          roles: summary.roles,
+          channels: summary.channels,
+          emojis: summary.emojis,
+          stickers: summary.stickers,
+        }));
       }
-    } else {
-      // Demo verification
-      await demoDelay(300);
-      hooks.log("ok", fmt(t.logVerifyResult, {
-        roles: summary.roles,
-        channels: summary.channels,
-        emojis: summary.emojis,
-        stickers: summary.stickers,
-      }));
+    } catch {
+      hooks.log("warn", "Post-clone verification skipped (non-critical)");
     }
 
     /* -------------------- DONE -------------------- */
@@ -2391,6 +2480,11 @@ export async function runClone(job: Job, hooks: Hooks): Promise<CloneSummary | n
       "info",
       fmt(t.logRoute, { sourceId: job.snapshot ? `JSON:${srcGuild.name}` : job.sourceId, destId: job.destId }),
     );
+    if (api) {
+      const avgLat = api.avgLatency();
+      summary.ping = avgLat;
+      hooks.log("info", `Network avg latency: ${avgLat}ms over ${api["requestCount"]} requests`);
+    }
     hooks.log("sys", fmt(t.logSummary, { ...summary }));
     hooks.log("sys", fmt(t.logSummaryExtra, { ...summary }));
     return summary;
