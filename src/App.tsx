@@ -66,11 +66,19 @@ export default function App() {
           </div>
           <span className="hidden h-4 w-[1px] bg-paper3 sm:block" />
           <span className="hidden text-[10px] font-bold uppercase tracking-[0.2em] text-copy sm:block">
-            by SIMAX
+            Discord Clone Engine
           </span>
-          <span className="hidden rounded bg-copy/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-widest text-copy sm:block">
-            Discord Cloner
-          </span>
+          {ctl.account && (
+            <span className="hidden rounded-full bg-green/20 px-2.5 py-0.5 text-[10px] font-semibold text-green sm:flex sm:items-center sm:gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-green" />
+              {ctl.account.username}
+            </span>
+          )}
+          {ctl.frozen && ctl.running && (
+            <span className="rounded-full bg-gold/20 px-2.5 py-0.5 text-[10px] font-bold uppercase text-gold animate-pulse">
+              Frozen
+            </span>
+          )}
         </div>
         <div className="flex gap-0.5 rounded bg-paper3 p-0.5">
           {(["en", "ar"] as Lang[]).map((l) => (
