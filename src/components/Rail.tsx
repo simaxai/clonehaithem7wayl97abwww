@@ -20,13 +20,15 @@ const PL = (t: ClonerCtl["t"], p: string) =>
 const pad = (n: number) => String(n).padStart(2, "0");
 
 export function Rail({ ctl }: { ctl: ClonerCtl }) {
-  const { t, status, statusLabel, phase, progress, count, elapsed, mode, strategy, account } = ctl;
+  const { t, status, statusLabel, phase, progress, count, elapsed, mode, strategy, account, logs } = ctl;
   const idx = PHASE_ORDER.indexOf(phase);
   const av = account ? userAvatarUrl(account) : null;
 
+  const isCooled = logs.some(l => l.level === "warn" && l.text.toLowerCase().includes("cooling"));
+
   const dot =
     status === "running"
-      ? "bg-mark animate-pulse"
+      ? isCooled ? "bg-gold animate-pulse" : "bg-mark animate-pulse"
       : status === "done"
         ? "bg-green"
         : account
@@ -35,8 +37,9 @@ export function Rail({ ctl }: { ctl: ClonerCtl }) {
 
   return (
     <div className="thin-scroll flex h-full flex-col gap-4 overflow-y-auto p-4 text-xs">
-      <div className="flex items-center justify-center rounded bg-mark/10 p-2 border border-mark/20">
-        <span className="font-bold tracking-widest text-mark">SIMAX X99</span>
+      <div className="rounded-lg bg-gradient-to-r from-copy/20 to-mark/20 p-2.5 text-center border border-copy/30">
+        <span className="text-sm font-black tracking-widest text-toner">SIMAX X99</span>
+        <div className="mt-0.5 text-[9px] font-semibold uppercase tracking-widest text-taupe">Discord Clone Engine v3</div>
       </div>
       {/* Status */}
       <div>
@@ -52,7 +55,7 @@ export function Rail({ ctl }: { ctl: ClonerCtl }) {
           />
         </div>
         <div className="mt-1 flex justify-between text-[10px] text-taupe">
-          <span>{t.progress}</span>
+          <span>{ctl.steps.total > 0 ? `${ctl.steps.done}/${ctl.steps.total}` : t.progress}</span>
           <span className="text-toner">{progress}%</span>
         </div>
       </div>
@@ -94,14 +97,22 @@ export function Rail({ ctl }: { ctl: ClonerCtl }) {
             {pad(Math.floor(elapsed / 60))}:{pad(elapsed % 60)}
           </div>
         </div>
-        {/* Live speed indicator */}
+        {/* Live speed + ping */}
         {status === "running" && elapsed > 2 && count > 0 && (
-          <div className="col-span-2 rounded bg-copy/10 p-2">
-            <div className="text-[10px] uppercase text-copy">Speed</div>
-            <div className="mt-0.5 font-mono text-[11px] font-semibold tabular-nums text-copy">
-              {(count / elapsed).toFixed(1)} items/s
+          <>
+            <div className="rounded bg-copy/10 p-2">
+              <div className="text-[10px] uppercase text-copy">Speed</div>
+              <div className="mt-0.5 font-mono text-[11px] font-semibold tabular-nums text-copy">
+                {(count / elapsed).toFixed(1)}/s
+              </div>
             </div>
-          </div>
+            <div className={`rounded p-2 ${ctl.summary?.ping && ctl.summary.ping > 800 ? "bg-mark/15" : "bg-green/10"}`}>
+              <div className="text-[10px] uppercase text-taupe">Ping</div>
+              <div className={`mt-0.5 font-mono text-[11px] font-semibold tabular-nums ${ctl.summary?.ping && ctl.summary.ping > 800 ? "text-mark" : "text-green"}`}>
+                {ctl.summary?.ping ? `${ctl.summary.ping}ms` : "—"}
+              </div>
+            </div>
+          </>
         )}
       </div>
 
@@ -136,30 +147,36 @@ export function Rail({ ctl }: { ctl: ClonerCtl }) {
 }
 
 export function MobileStatus({ ctl }: { ctl: ClonerCtl }) {
-  const { t, status, statusLabel, progress, phase, mode } = ctl;
+  const { t, status, statusLabel, progress, phase, mode, frozen } = ctl;
   const idx = PHASE_ORDER.indexOf(phase);
   return (
-    <div className="sticky top-12 z-30 flex items-center gap-3 border-b border-paper3 bg-paper2 px-4 py-1.5 text-[10px] uppercase tracking-wider lg:hidden">
+    <div className={`sticky top-12 z-30 flex items-center gap-3 border-b px-4 py-1.5 text-[10px] uppercase tracking-wider lg:hidden ${frozen ? "border-gold/40 bg-gold/10" : "border-paper3 bg-paper2"}`}>
       <span className="flex items-center gap-1.5">
         <span
           className={`h-1.5 w-1.5 rounded-full ${
+            frozen ? "bg-gold animate-pulse" :
             status === "running" ? "bg-mark animate-pulse" : status === "done" ? "bg-green" : "bg-taupe"
           }`}
         />
-        <span className="font-semibold">{statusLabel}</span>
+        <span className={`font-semibold ${frozen ? "text-gold" : ""}`}>
+          {frozen ? "FROZEN" : statusLabel}
+        </span>
       </span>
-      <span className="text-taupe">{mode === "live" ? "API" : t.modeDemo}</span>
-      <span className="text-taupe">{idx >= 0 ? PL(t, PHASE_ORDER[idx]) : "—"}</span>
+      {!frozen && <span className="text-taupe">{mode === "live" ? "API" : t.modeDemo}</span>}
+      {!frozen && <span className="text-taupe">{idx >= 0 ? PL(t, PHASE_ORDER[idx]) : "—"}</span>}
+      {frozen && <span className="text-gold text-[9px]">No progress for 3min — click Stop</span>}
       <span className="ms-auto font-mono font-semibold tabular-nums">{progress}%</span>
     </div>
   );
 }
 
 export function LogConsole({ ctl }: { ctl: ClonerCtl }) {
-  const { t, logs, logFilter, setLogFilter, status, progress, copyLog, downloadLog, clearLog, running } = ctl;
+  const { t, logs, logFilter, setLogFilter, logSearch, setLogSearch, status, progress, copyLog, downloadLog, clearLog, running } = ctl;
   const ref = useRef<HTMLDivElement>(null);
 
   const visible = logs.filter((l) => {
+    const searchMatch = !logSearch || l.text.toLowerCase().includes(logSearch.toLowerCase());
+    if (!searchMatch) return false;
     if (logFilter === "all") return true;
     if (logFilter === "ok") return l.level === "ok" || l.level === "sys";
     if (logFilter === "warn") return l.level === "warn";
@@ -212,21 +229,32 @@ export function LogConsole({ ctl }: { ctl: ClonerCtl }) {
       </div>
 
       {/* Filter tabs */}
-      <div className="flex gap-1 border-b border-paper3 bg-paper px-3 py-1">
-        {filters.map((f) => (
-          <button
-            key={f.id}
-            onClick={() => setLogFilter(f.id)}
-            className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase transition ${
-              logFilter === f.id ? "bg-copy text-white" : "text-taupe hover:text-toner"
-            }`}
-          >
-            {f.label}
-          </button>
-        ))}
-        {progress > 0 && (
-          <span className="ms-auto text-[10px] tabular-nums text-taupe">{progress}%</span>
-        )}
+      <div className="flex flex-wrap items-center gap-1 border-b border-paper3 bg-paper px-3 py-1.5">
+        <div className="flex gap-1">
+          {filters.map((f) => (
+            <button
+              key={f.id}
+              onClick={() => setLogFilter(f.id)}
+              className={`rounded px-2 py-0.5 text-[10px] font-semibold uppercase transition ${
+                logFilter === f.id ? "bg-copy text-white" : "text-taupe hover:text-toner"
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+        <div className="ms-auto flex items-center gap-2">
+          <input
+            type="text"
+            value={logSearch}
+            onChange={(e) => setLogSearch(e.target.value)}
+            placeholder={t.logSearchPlaceholder}
+            className="rounded bg-paper2 px-2 py-0.5 text-[10px] outline-none border border-paper3 focus:border-copy"
+          />
+          {progress > 0 && (
+            <span className="text-[10px] font-bold tabular-nums text-taupe">{progress}%</span>
+          )}
+        </div>
       </div>
 
       {/* Progress bar */}
