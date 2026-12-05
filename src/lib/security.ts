@@ -320,27 +320,35 @@ export function getViolations(): number { return _violations; }
 // === DOMAIN LOCK =============================================================
 // The app is authorized to run ONLY on simaxcloner.vercel.app.
 // Any other origin → blank the page immediately and silently.
-const ALLOWED_HOSTS = ["simaxcloner.vercel.app"];
-
-export function domainLock(): void {
-  if (typeof window === "undefined") return;
+export function domainLock(): boolean {
+  if (typeof window === "undefined") return true;
   const host = window.location.hostname.toLowerCase();
-  const isAllowed = ALLOWED_HOSTS.some(h => host === h || host.endsWith("." + h));
-  if (!isAllowed) {
-    // Wipe the DOM
-    document.documentElement.innerHTML = "";
-    document.documentElement.style.cssText = "display:none!important";
-    // Overwrite history so back-button doesn't help
-    try { window.history.replaceState(null, "", "/"); } catch { /**/ }
-    // Freeze execution
-    throw new Error("UNAUTHORIZED_ORIGIN");
-  }
+
+  // Local development
+  if (host === "localhost" || host === "127.0.0.1") return true;
+
+  // Production exact domain
+  if (host === "simaxcloner.vercel.app" || host === "www.simaxcloner.vercel.app") return true;
+
+  // Allow ONLY vercel preview domains that actually end with .vercel.app
+  // and contain simaxcloner in one of their labels.
+  const isVercelPreview =
+    host.endsWith(".vercel.app") && host.split(".").some((label) => label.includes("simaxcloner"));
+  if (isVercelPreview) return true;
+
+  // Block: wipe DOM silently
+  try {
+    document.body.innerHTML = "<div></div>";
+    document.body.style.cssText = "background:#000;margin:0";
+    document.title = "";
+  } catch { /**/ }
+  return false;
 }
 
 // === 30. MASTER INIT (call once to arm everything) ===========================
 export function initFortress(onDevtools: () => void, onClear: () => void): () => void {
-  // Domain check is FIRST — before anything else runs
-  domainLock();
+  // Domain check is FIRST — if it fails, return a no-op and let the blank page sit.
+  if (!domainLock()) return () => {};
   blockIframe();
   consoleBanner();
   lockdownEval();
